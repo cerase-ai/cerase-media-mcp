@@ -312,6 +312,40 @@ async def _load_workspace_bytes(agent_id: str, path: str, binding: str = "") -> 
         return resp.content
 
 
+def _lay_on_white(data: bytes) -> tuple[bytes, str | None]:
+    """Composite an image's alpha channel onto white before the model reads it.
+
+    A vision model reads a transparent pixel as black, so a screenshot or a
+    diagram with a transparent background arrives as black where the author
+    drew nothing. Returns the PNG-encoded flattened bytes and `image/png` when
+    the image carries transparency; an opaque image comes back as the very
+    same bytes object with no mime, so its data URL is never re-encoded. Any
+    failure (not an image, truncated, Pillow absent, a decompression bomb)
+    falls back to the original bytes: behaviour for non-images is unchanged.
+    """
+    try:
+        import io
+
+        from PIL import Image
+    except Exception:
+        return data, None
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            transparent = image.mode in ("RGBA", "LA", "PA", "La", "RGBa") or (
+                "transparency" in image.info
+            )
+            if not transparent:
+                return data, None
+            rgba = image.convert("RGBA")
+            canvas = Image.new("RGB", rgba.size, (255, 255, 255))
+            canvas.paste(rgba, mask=rgba.getchannel("A"))
+            buffer = io.BytesIO()
+            canvas.save(buffer, format="PNG")
+            return buffer.getvalue(), "image/png"
+    except Exception:
+        return data, None
+
+
 async def _image_data_url(
     agent_id: str, path: str | None, image_url: str | None, image_base64: str | None,
     binding: str = "",
@@ -321,19 +355,38 @@ async def _image_data_url(
     _one_source(path, image_url, image_base64)
     if path:
         data = await _load_workspace_bytes(agent_id, path, binding)
-        mime = mimetypes.guess_type(path)[0] or "image/png"
+        data, flattened_mime = _lay_on_white(data)
+        mime = flattened_mime or mimetypes.guess_type(path)[0] or "image/png"
         b64 = base64.b64encode(data).decode("ascii")
         return f"data:{mime};base64,{b64}"
     if image_url:
         return image_url
     payload = image_base64 or ""
-    if payload.strip().startswith("data:"):
-        return payload.strip()
+    stripped = payload.strip()
+    if stripped.startswith("data:"):
+        header, sep, encoded = stripped.partition(",")
+        if sep and ";base64" in header:
+            try:
+                raw = base64.b64decode(encoded)
+            except Exception:
+                return stripped
+            laid, mime = _lay_on_white(raw)
+            if mime is not None:
+                return f"data:{mime};base64,{base64.b64encode(laid).decode('ascii')}"
+        return stripped
     # Plain base64, as the tools' description offers and as `transcribe`
     # already accepts: the model reads a URL, so the payload becomes a data URL
     # whose type is read from the bytes. Handed over bare, it answered 400
     # «Invalid URL format» on lt-name-1 on 20 October.
     b64 = "".join(payload.split())
+    try:
+        raw = base64.b64decode(b64 + "=" * (-len(b64) % 4))
+    except Exception:
+        raw = None
+    if raw is not None:
+        laid, mime = _lay_on_white(raw)
+        if mime is not None:
+            return f"data:{mime};base64,{base64.b64encode(laid).decode('ascii')}"
     head = base64.b64decode(b64[:64] + "=" * (-len(b64[:64]) % 4))
     return f"data:{_image_mime_from_bytes(head)};base64,{b64}"
 

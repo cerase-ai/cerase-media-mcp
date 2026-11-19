@@ -788,3 +788,153 @@ class ImageDataUrlTest(unittest.TestCase):
         self.assertTrue(result.startswith("data:image/png;base64,"), result)
         self.assertTrue(result.endswith(payload), result)
         self.assertNotRegex(result, r"\s")
+
+
+class ImageAlphaTest(unittest.TestCase):
+    """An image with an alpha channel reaches the model laid on white.
+
+    The vision model reads a transparent pixel as black, so a screenshot or a
+    diagram with a transparent background arrives as black where the author
+    drew nothing. The connector composites the image onto white before it
+    builds the data URL; an opaque image is still handed over byte for byte.
+    """
+
+    SIZE = (40, 20)
+    TRANSPARENT = (0, 0)
+    STROKE = (5, 5)
+
+    @staticmethod
+    def _png(image, **kwargs) -> bytes:
+        import io
+
+        buffer = io.BytesIO()
+        image.save(buffer, format="PNG", **kwargs)
+        return buffer.getvalue()
+
+    @staticmethod
+    def _b64(raw: bytes) -> str:
+        return base64.b64encode(raw).decode("ascii")
+
+    @staticmethod
+    def _rgba():
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGBA", ImageAlphaTest.SIZE, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([2, 2, 10, 8], fill=(0, 0, 0, 255))
+        draw.rectangle([20, 10, 35, 17], fill=(0, 0, 0, 255))
+        return image
+
+    @staticmethod
+    def _palette():
+        from PIL import Image, ImageDraw
+
+        image = Image.new("P", ImageAlphaTest.SIZE, 0)
+        image.putpalette([0, 0, 0] * 256)
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([2, 2, 10, 8], fill=1)
+        draw.rectangle([20, 10, 35, 17], fill=1)
+        image.info["transparency"] = 0
+        return image
+
+    @staticmethod
+    def _la():
+        from PIL import Image, ImageDraw
+
+        image = Image.new("LA", ImageAlphaTest.SIZE, (0, 0))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([2, 2, 10, 8], fill=(0, 255))
+        draw.rectangle([20, 10, 35, 17], fill=(0, 255))
+        return image
+
+    @staticmethod
+    def _rgb():
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGB", ImageAlphaTest.SIZE, (12, 34, 56))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle([2, 2, 10, 8], fill=(200, 30, 90))
+        draw.rectangle([20, 10, 35, 17], fill=(10, 220, 40))
+        return image
+
+    def _sent_url(self, **kwargs) -> str:
+        sent = []
+
+        async def fake_multimodal(agent_id, content, max_tokens=None):
+            sent.append(content)
+            return "described"
+
+        with mock.patch.object(server, "_multimodal", fake_multimodal):
+            asyncio.run(server.describe_image("agent-1", **kwargs))
+        return sent[0][1]["image_url"]["url"]
+
+    def _sent_image(self, **kwargs):
+        import io
+
+        from PIL import Image
+
+        url = self._sent_url(**kwargs)
+        self.assertTrue(url.startswith("data:image/png;base64,"), url[:40])
+        image = Image.open(io.BytesIO(base64.b64decode(url.split(",", 1)[1])))
+        image.load()
+        return image
+
+    def _sent_image_from_path(self, raw: bytes):
+        async def fake_load(agent_id, path, binding=""):
+            return raw
+
+        with mock.patch.object(server, "_load_workspace_bytes", fake_load):
+            return self._sent_image(path="shot.png")
+
+    def _assert_laid_on_white(self, image):
+        self.assertEqual(image.size, self.SIZE)
+        self.assertNotIn("A", image.mode)
+        self.assertNotIn("transparency", image.info)
+        self.assertEqual(image.getpixel(self.TRANSPARENT), (255, 255, 255))
+        self.assertEqual(image.getpixel(self.STROKE), (0, 0, 0))
+
+    def test_rgba_strokes_are_laid_on_white_by_base64(self):
+        self._assert_laid_on_white(
+            self._sent_image(image_base64=self._b64(self._png(self._rgba())))
+        )
+
+    def test_rgba_strokes_are_laid_on_white_by_path(self):
+        self._assert_laid_on_white(self._sent_image_from_path(self._png(self._rgba())))
+
+    def test_rgba_strokes_are_laid_on_white_by_data_url(self):
+        payload = self._b64(self._png(self._rgba()))
+        self._assert_laid_on_white(
+            self._sent_image(image_base64=f"data:image/png;base64,{payload}")
+        )
+
+    def test_a_palette_image_with_transparency_is_laid_on_white(self):
+        raw = self._png(self._palette(), transparency=0)
+        self._assert_laid_on_white(self._sent_image(image_base64=self._b64(raw)))
+
+    def test_an_la_image_is_laid_on_white(self):
+        self._assert_laid_on_white(
+            self._sent_image(image_base64=self._b64(self._png(self._la())))
+        )
+
+    def test_an_opaque_image_is_sent_byte_for_byte(self):
+        raw = self._png(self._rgb())
+        url = self._sent_url(image_base64=self._b64(raw))
+        self.assertEqual(base64.b64decode(url.split(",", 1)[1]), raw)
+
+    def test_a_semi_transparent_stroke_is_mixed_with_white(self):
+        from PIL import Image
+
+        image = Image.new("RGBA", self.SIZE, (255, 255, 255, 255))
+        image.putpixel((10, 10), (0, 0, 0, 128))
+        sent = self._sent_image(image_base64=self._b64(self._png(image)))
+        self.assertEqual(sent.size, self.SIZE)
+        red, green, blue = sent.convert("RGB").getpixel((10, 10))
+        for channel in (red, green, blue):
+            self.assertAlmostEqual(channel, 127, delta=2)
+
+    def test_bytes_that_are_not_an_image_pass_through_unchanged(self):
+        payload = self._b64(b"\x89PNG\r\n\x1a\n" + b"pixels")
+        self.assertEqual(
+            self._sent_url(image_base64=payload),
+            f"data:image/png;base64,{payload}",
+        )

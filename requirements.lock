@@ -72,6 +72,8 @@ openai==1.109.1
     # via -r requirements.txt
 packaging==26.3
     # via onnxruntime
+pillow==12.1.1
+    # via -r requirements.txt
 protobuf==7.36.2
     # via onnxruntime
 pycparser==3.0 ; implementation_name != 'PyPy' and platform_python_implementation != 'PyPy'
