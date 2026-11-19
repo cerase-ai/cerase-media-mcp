@@ -15,4 +15,4 @@ openai>=1.40,<2.0
 onnxruntime>=1.20,<2.0
 numpy>=2.0,<3.0
 # Composites an image's alpha channel onto white before the model reads it.
-Pillow>=11.0,<13
+Pillow>=13.0,<14

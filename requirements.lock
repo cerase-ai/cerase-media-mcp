@@ -72,7 +72,7 @@ openai==1.109.1
     # via -r requirements.txt
 packaging==26.3
     # via onnxruntime
-pillow==12.1.1
+pillow==13.0.0
     # via -r requirements.txt
 protobuf==7.36.2
     # via onnxruntime
