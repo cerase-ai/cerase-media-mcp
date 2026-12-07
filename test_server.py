@@ -394,6 +394,58 @@ class TranscriptionTruncationIsReportedTest(unittest.TestCase):
         self.assertNotIn("max_tokens", completions.kwargs)
 
 
+class TranscriptionDeclaresItsCallTypeTest(unittest.TestCase):
+    """A transcription is not a turn, and only the call that is one says so."""
+
+    def _call(self, coro):
+        class _Msg:
+            content = "ciao"
+
+        class _Choice:
+            message = _Msg()
+            finish_reason = "stop"
+
+        class _Resp:
+            choices = [_Choice()]
+
+        class _Completions:
+            def __init__(self):
+                self.kwargs = None
+
+            async def create(self, **kwargs):
+                self.kwargs = kwargs
+                return _Resp()
+
+        completions = _Completions()
+        client = types.SimpleNamespace(
+            chat=types.SimpleNamespace(completions=completions)
+        )
+        with mock.patch.object(server, "_client", lambda: client):
+            asyncio.run(coro)
+        return completions.kwargs
+
+    def test_a_transcription_piece_declares_transcription(self):
+        # Every piece is a transcription, so each one must carry the label --
+        # otherwise the rollup counts a meeting's audio as conversation turns.
+        kwargs = self._call(
+            server._transcribe_piece("agent-1", b"\x00" * 10, 30.0, True)
+        )
+        self.assertEqual(
+            kwargs.get("extra_headers"),
+            {"x-cerase-call-type": "transcription"},
+        )
+
+    def test_an_ocr_call_declares_no_call_type(self):
+        # OCR and image description are not transcriptions, and a header here
+        # would move them off the conversation line they still belong to.
+        kwargs = self._call(
+            server._multimodal("agent-1", [{"type": "text", "text": "x"}])
+        )
+        self.assertNotIn(
+            "x-cerase-call-type", kwargs.get("extra_headers") or {}
+        )
+
+
 class TranscribeChunkingTest(unittest.TestCase):
     """Long audio is cut, transcribed in parallel and re-assembled.
 
@@ -441,7 +493,7 @@ class TranscribeChunkingTest(unittest.TestCase):
             self.slices.append((start, chunk_duration))
             return f"SLICE:{start}".encode()
 
-        async def fake_multimodal(agent_id, content, max_tokens=None):
+        async def fake_multimodal(agent_id, content, max_tokens=None, extra_headers=None):
             payload = base64.b64decode(content[1]["input_audio"]["data"]).decode()
             start = float(payload.split(":")[1])
             index = [c.start for c in self.plan].index(start)
@@ -520,7 +572,7 @@ class TranscribeChunkingTest(unittest.TestCase):
         async def fake_slice(mp3, start, duration):
             return b"SLICE"
 
-        async def fake_multimodal(agent_id, content, max_tokens=None):
+        async def fake_multimodal(agent_id, content, max_tokens=None, extra_headers=None):
             nonlocal live, peak
             live += 1
             peak = max(peak, live)
@@ -545,7 +597,7 @@ class TranscribeChunkingTest(unittest.TestCase):
         async def fake_slice(mp3, start, duration):
             return b"SLICE"
 
-        async def fake_multimodal(agent_id, content, max_tokens=None):
+        async def fake_multimodal(agent_id, content, max_tokens=None, extra_headers=None):
             if len(seen) == 0:
                 seen.append("first call")
                 return "opening words"
@@ -580,7 +632,7 @@ class TranscribeChunkingTest(unittest.TestCase):
         async def fake_slice(mp3, start, duration):
             return b"SLICE"
 
-        async def fake_multimodal(agent_id, content, max_tokens=None):
+        async def fake_multimodal(agent_id, content, max_tokens=None, extra_headers=None):
             started.append(1)
             try:
                 await asyncio.sleep(30)
@@ -722,7 +774,7 @@ class WhatTheModelIsHandedTest(unittest.TestCase):
     def test_the_prompt_names_no_language_and_asks_for_no_translation(self):
         seen = []
 
-        async def fake_multimodal(agent_id, content, max_tokens=None):
+        async def fake_multimodal(agent_id, content, max_tokens=None, extra_headers=None):
             seen.append(content[0]["text"])
             return "testo"
 
@@ -860,7 +912,7 @@ class ImageAlphaTest(unittest.TestCase):
     def _sent_url(self, **kwargs) -> str:
         sent = []
 
-        async def fake_multimodal(agent_id, content, max_tokens=None):
+        async def fake_multimodal(agent_id, content, max_tokens=None, extra_headers=None):
             sent.append(content)
             return "described"
 

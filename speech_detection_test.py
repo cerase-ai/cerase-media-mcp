@@ -170,7 +170,7 @@ class SilentTailTest(unittest.TestCase):
                 slices.append((start, duration))
                 return await real_slice(mp3, start, duration)
 
-            async def fake_multimodal(agent_id, content, max_tokens=None):
+            async def fake_multimodal(agent_id, content, max_tokens=None, extra_headers=None):
                 return "parole"
 
             with mock.patch.object(server, "_multimodal", fake_multimodal), \

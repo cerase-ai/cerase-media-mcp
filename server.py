@@ -489,7 +489,10 @@ async def _duration_seconds(path: str) -> float:
 
 
 async def _multimodal(
-    agent_id: str, content: list[dict[str, Any]], max_tokens: int | None = None
+    agent_id: str,
+    content: list[dict[str, Any]],
+    max_tokens: int | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> str:
     """One multimodal call, billed to the calling agent.
 
@@ -500,11 +503,15 @@ async def _multimodal(
     longest the output was 56% of the call's cost: a five-minute voice note
     billed 58x a one-minute one. Callers that can bound their output pass a
     bound; OCR and image description pass None and keep the old behaviour,
-    their input being inherently small.
+    their input being inherently small. `extra_headers` carries headers the
+    caller declares on the request, and is omitted entirely when None so the
+    callers that have nothing to declare send exactly what they did before.
     """
     kwargs: dict[str, Any] = {}
     if max_tokens is not None:
         kwargs["max_tokens"] = max_tokens
+    if extra_headers is not None:
+        kwargs["extra_headers"] = extra_headers
     resp = await _client().chat.completions.create(
         model=_MULTIMODAL_ALIAS,
         messages=[{"role": "user", "content": content}],
@@ -727,6 +734,7 @@ async def _transcribe_piece(agent_id: str, mp3: bytes, duration: float, whole: b
             " This is an excerpt from a longer recording and may begin or end "
             "mid-sentence; transcribe exactly what you hear and nothing else."
         )
+    # The router labels the spend row from this header.
     return await _multimodal(agent_id, [
         {
             "type": "text",
@@ -741,7 +749,7 @@ async def _transcribe_piece(agent_id: str, mp3: bytes, duration: float, whole: b
                 "format": "mp3",
             },
         },
-    ], max_tokens=transcription_token_budget(duration))
+    ], extra_headers={"x-cerase-call-type": "transcription"}, max_tokens=transcription_token_budget(duration))
 
 
 async def _speech_runs(mp3: bytes) -> list[tuple[float, float]]:
